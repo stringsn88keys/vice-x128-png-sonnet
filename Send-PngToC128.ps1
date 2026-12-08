@@ -161,6 +161,7 @@ try {
         if ($net.ReadByte() -lt 0) { throw "connection closed" }   # ack 'K'
     }
 
+    Send-Rec @(9, 0, 0, 0, 0)   # ponytail: no-op sacrificial record; the first byte after OPEN arrives corrupted
     Send-Rec @(3, ($bg + 1), 0, 0, 0)
     for ($cell = 0; $cell -lt 1000; $cell++) {
         $cx = $cell % 40; $cy = [Math]::Floor($cell / 40)
