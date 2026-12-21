@@ -11,10 +11,6 @@ Draws a PNG on an emulated Commodore 128 (VICE `x128`) in BASIC 7.0 `GRAPHIC 3` 
 (160x200, 4 colours per 4x8 cell) using `COLOR`/`DRAW`, streamed over the user-port RS232
 which VICE maps to a TCP socket.
 
-```
-pwsh .\Send-PngToC128.ps1 -Png .\baboon.png [-ViceRoot E:\Emu\GTK3VICE-3.10-win64] [-Port 25232] [-Baud 1200] [-NoWarp] [-NoLaunch] [-PreviewOnly]
-```
-
 ## Comparison
 
 | Original PNG | VICE x128 output |
@@ -22,3 +18,63 @@ pwsh .\Send-PngToC128.ps1 -Png .\baboon.png [-ViceRoot E:\Emu\GTK3VICE-3.10-win6
 | <img src="baboon.png" width="384"> | <img src="vice-output.png" width="384"> |
 
 `baboon.c128.png` is the script's own preview of the quantized image.
+
+## Requirements
+
+- Windows with PowerShell 7 (`pwsh`); the script uses `System.Drawing`
+- [VICE](https://vice-emu.sourceforge.io/) with `bin\x128.exe` and `bin\petcat.exe` (not needed for `-PreviewOnly`)
+
+## Usage
+
+```powershell
+# convert, launch x128 and draw
+pwsh .\Send-PngToC128.ps1 -Png .\baboon.png
+
+# only write the preview (baboon.c128.png), no emulator
+pwsh .\Send-PngToC128.ps1 -Png .\baboon.png -PreviewOnly
+
+# VICE installed elsewhere, different TCP port, real C128 speed
+pwsh .\Send-PngToC128.ps1 -Png .\baboon.png -ViceRoot C:\VICE\GTK3VICE-3.10-win64 -Port 25233 -NoWarp
+```
+
+| Argument | Default | Description |
+|---|---|---|
+| `-Png` (required, first positional) | | Image to draw. |
+| `-ViceRoot` | `E:\Emu\GTK3VICE-3.10-win64` | VICE install directory. |
+| `-Port` | `25232` | Loopback TCP port the script listens on for VICE's RS232. |
+| `-Baud` | `1200` | `300`, `600`, `1200` or `2400`. 2400 corrupts bytes in VICE, so stay at 1200 or lower. |
+| `-NoWarp` | off | Don't start `x128` in warp mode (much slower). |
+| `-NoLaunch` | off | Don't start `x128`. Within 60s of "Waiting for x128", run `%TEMP%\c128png\recv.prg` yourself in an `x128` with matching RS232 settings (user-port RS232 to `127.0.0.1:<Port>`, raw bytes, not IP232, same baud). |
+| `-PreviewOnly` | off | Write the preview and stop. |
+
+A preview is always written next to the input as `<name>.c128.png` (320x200), overwriting any
+existing file of that name.
+
+## Approach
+
+1. **Scale.** The image is fitted into a 320x200 screen with black letterboxing (aspect
+   preserved) and sampled at 160x200, since multicolor pixels are double-wide.
+2. **Quantize.** Multicolor mode allows one global background colour plus three colours per
+   4x8 cell. Pixels are compared in CIE Lab space against the Colodore VIC-II palette. For each
+   of the 16 possible backgrounds, every cell tries all C(15,3) = 455 colour triples; the
+   background with the lowest total error wins. This runs as embedded C# (`Add-Type`) because
+   PowerShell loops are too slow for it. No dithering.
+3. **Receiver.** A short BASIC 7.0 program is generated for the chosen baud rate, tokenized
+   with `petcat`, and autostarted in `x128`.
+4. **Stream.** Rather than sending BASIC text to be parsed on the C128, the script sends
+   5-byte binary records:
+
+   | Op | Effect on the C128 |
+   |---|---|
+   | 1 | `COLOR 1`, `2`, `3`: set the next cell's three colours |
+   | 2 | `DRAW src,x1,y TO x2,y`: one horizontal run of pixels |
+   | 3 | `COLOR 0` and `COLOR 4`: background and border |
+   | 0 | Done; wait for a key |
+
+   Each cell is one colour record followed by one draw record per non-background run in each
+   of its 8 rows.
+5. **Workarounds.**
+   - Every byte is sent as value + 1, because `GET#` returns an empty string for `CHR$(0)`.
+   - The receiver answers each record with `K`, and the script waits for it, so the C128's
+     256-byte RS232 buffer can't overflow.
+   - The first byte after `OPEN` arrives corrupted, so a no-op record is sent first.
